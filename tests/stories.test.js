@@ -10,8 +10,8 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const storyFiles = fs.readdirSync(root).filter(file => /^story-.*\.html$/.test(file));
 const sitePages = ['index.html', 'guide.html', 'odds.html', 'tax.html', 'faq.html', 'about.html', 'privacy.html', 'stories.html', 'check.html', ...storyFiles];
 
-test('글이 13편 있고 목록과 sitemap에 모두 올라가 있다', () => {
-    assert.strictEqual(storyFiles.length, 13);
+test('글이 14편 있고 목록과 sitemap에 모두 올라가 있다', () => {
+    assert.strictEqual(storyFiles.length, 14);
     const hub = read('stories.html');
     const sitemap = read('sitemap.xml');
     storyFiles.forEach(file => {
@@ -265,6 +265,87 @@ test('1,251회 분석의 통계가 1~1,251회 데이터와 일치한다', () => 
     assert.strictEqual((w[24] + w[25]) / 2, 14);
     const amt = last50.map(r => r.amount).sort((a, b) => a - b);
     assert.strictEqual(((amt[24] + amt[25]) / 2 / 1e8).toFixed(1), '20.1');
+});
+
+test('1,256회 분석의 통계가 1~1,256회 데이터와 일치한다', () => {
+    const draws = JSON.parse(read('data/draws.json')).filter(r => r.round <= 1256);
+    assert.strictEqual(draws.length, 1256);
+    const byRound = n => draws.find(r => r.round === n);
+    const cur = byRound(1256);
+    assert.deepStrictEqual([cur.nums, cur.bonus, cur.winners, cur.amount], [[9, 10, 15, 21, 23, 40], 28, 15, 2011547200]);
+    const before = draws.filter(r => r.round < 1256);
+    const overlap = (a, b) => a.filter(n => b.includes(n)).length;
+    const sum = r => r.nums.reduce((a, b) => a + b, 0);
+    const pct = n => (n / 1256 * 100).toFixed(1);
+    const article = read('story-round-1256.html');
+
+    // 번호별 출현 횟수와 직전 출현 회차
+    const expected = { 9: [138, 1252], 10: [163, 1242], 15: [170, 1235], 21: [168, 1247], 23: [153, 1255], 40: [175, 1251], 28: [161, 1252] };
+    Object.entries(expected).forEach(([n, [count, last]]) => {
+        const list = before.filter(r => r.nums.includes(Number(n)));
+        assert.strictEqual(list.length, count, `${n}번 횟수`);
+        assert.strictEqual(Math.max(...list.map(r => r.round)), last, `${n}번 직전 회차`);
+        assert.ok(article.includes(`<td>${count}번</td><td>${last.toLocaleString('en-US')}회 (`), `${n}번 표기`);
+    });
+    assert.deepStrictEqual(draws.filter(r => r.round >= 1250 && r.nums.includes(23)).map(r => r.round), [1250, 1252, 1255, 1256]);
+
+    // 9번: 최소 출현, 541회부터 단독 꼴찌, 최근 300회·100회
+    const counts = Array(46).fill(0);
+    let since = null;
+    draws.forEach(r => {
+        r.nums.forEach(n => counts[n]++);
+        const alone = counts.every((c, n) => n === 0 || n === 9 || c > counts[9]);
+        since = alone ? (since ?? r.round) : null;
+    });
+    assert.strictEqual(since, 541);
+    assert.strictEqual(counts[9], 139);
+    assert.deepStrictEqual([22, 32].map(n => counts[n]), [148, 148]);
+    assert.strictEqual(counts.filter((c, n) => n > 0 && c <= 148).length, 3);
+    assert.strictEqual(draws.slice(-300).filter(r => r.nums.includes(9)).length, 39);
+    assert.strictEqual(draws.slice(-100).filter(r => r.nums.includes(9)).length, 15);
+
+    // 24~39 없음
+    const empty = draws.filter(r => !r.nums.some(n => n >= 24 && n <= 39)).map(r => r.round);
+    assert.strictEqual(empty.length, 76);
+    assert.deepStrictEqual(empty.slice(-2), [1247, 1256]);
+
+    // 모양: 합계, 홀짝, 연속번호, 직전 회차 겹침
+    assert.strictEqual(sum(cur), 118);
+    assert.strictEqual(pct(draws.filter(r => sum(r) <= 118).length), '26.7');
+    assert.strictEqual(draws.filter(r => r.nums.filter(n => n % 2).length === 4).length, 334);
+    const consec = r => r.nums.some((n, i) => i > 0 && n - r.nums[i - 1] === 1);
+    assert.strictEqual(pct(draws.filter(consec).length), '51.8');
+    assert.ok([1252, 1253, 1254, 1255].every(n => !consec(byRound(n))));
+    assert.deepStrictEqual(cur.nums.filter(n => byRound(1255).nums.includes(n)), [23]);
+    assert.strictEqual(before.filter(r => overlap(r.nums, byRound(r.round + 1).nums) === 1).length, 534);
+
+    // 1,252~1,256회 요약 표
+    const five = draws.filter(r => r.round >= 1252);
+    five.forEach(r => {
+        const row = `<td>${r.round.toLocaleString('en-US')}</td><td>${r.nums.join(', ')}</td><td>${sum(r)}</td><td>${r.winners}명</td><td>${(r.amount / 1e8).toFixed(1)}억 원</td>`;
+        assert.ok(article.includes(row), `${r.round}회 표`);
+    });
+    const times = n => five.filter(r => r.nums.includes(n)).length;
+    const all = Array.from({ length: 45 }, (_, i) => i + 1);
+    assert.strictEqual(all.filter(times).length, 24);
+    assert.deepStrictEqual(all.filter(n => times(n) === 3), [23]);
+    assert.deepStrictEqual(all.filter(n => times(n) === 2), [9, 16, 33, 41]);
+
+    // 지난 1,255회에 대 본 결과
+    const matches = before.map(r => overlap(cur.nums, r.nums));
+    assert.strictEqual(Math.max(...matches), 4);
+    assert.deepStrictEqual(before.filter((r, i) => matches[i] === 4).map(r => r.round), [358, 413]);
+    assert.strictEqual(matches.filter(m => m === 3).length, 21);
+    assert.strictEqual(matches.filter(m => m < 3).length, 1232);
+
+    // 앞 50회와 1등 비교
+    const last50 = before.slice(-50);
+    assert.strictEqual(last50[0].round, 1206);
+    assert.strictEqual((last50.reduce((a, r) => a + r.winners, 0) / 50).toFixed(1), '14.9');
+    const amt = last50.map(r => r.amount).sort((a, b) => a - b);
+    assert.strictEqual(((amt[24] + amt[25]) / 2 / 1e8).toFixed(1), '20.3');
+    assert.strictEqual((cur.amount * cur.winners / 1e8).toFixed(1), '301.7');
+    assert.strictEqual((byRound(1255).amount * byRound(1255).winners / 1e8).toFixed(1), '285.4');
 });
 
 test('홈 첫 화면에 소개 문장과 최신 회차 분석 링크가 있다', () => {
